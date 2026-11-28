@@ -129,6 +129,15 @@ class SrsScheduler {
       }
     }
 
+    fun startOfLocalDayEpochMs(
+      nowEpochMs: Long,
+      zoneId: ZoneId = ZoneId.systemDefault(),
+    ): Long {
+      val endOfDay = endOfLocalDayEpochMs(nowEpochMs, zoneId)
+      val localDate = Instant.ofEpochMilli(endOfDay).atZone(zoneId).toLocalDate()
+      return localDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+    }
+
     fun endOfLocalDayEpochMs(
       nowEpochMs: Long,
       zoneId: ZoneId = ZoneId.systemDefault(),

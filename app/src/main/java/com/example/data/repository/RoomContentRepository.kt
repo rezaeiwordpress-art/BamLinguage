@@ -11,6 +11,8 @@ import com.example.domain.model.GlossaryEntry
 import com.example.domain.repository.ContentRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -65,7 +67,7 @@ class RoomContentRepository(
         wordOccurrences = occurrenceEntities.map { it.toDomain() },
         questions = questionEntities.map { it.toDomain() },
       )
-    }
+    }.distinctUntilChanged().flowOn(dispatchers.default)
   }
 
   override suspend fun getPackageById(packageId: String): ContentPackage? =
@@ -96,6 +98,33 @@ class RoomContentRepository(
         entry.toDomain(sensesByEntry[entry.id].orEmpty().map { it.toDomain() })
       }
     }
+
+  override suspend fun findGlossaryEntriesForTerms(terms: List<String>): List<GlossaryEntry> =
+    withContext(dispatchers.io) {
+      val normalized = terms.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+      if (normalized.isEmpty()) return@withContext emptyList()
+      val matched = LinkedHashMap<String, com.example.data.local.entity.GlossaryEntryEntity>()
+      normalized.chunked(500).forEach { chunk ->
+        contentDao.findGlossaryEntriesByTerms(chunk).forEach { matched[it.id] = it }
+      }
+      normalized.forEach { term ->
+        val escapedQuoted = "\"${escapeLikePattern(term)}\""
+        contentDao.findGlossaryEntriesByFormToken(escapedQuoted).forEach { matched[it.id] = it }
+      }
+      if (matched.isEmpty()) return@withContext emptyList()
+      val sensesByEntry =
+        matched.keys
+          .toList()
+          .chunked(500)
+          .flatMap { chunk -> contentDao.getSensesForEntryIds(chunk) }
+          .groupBy { it.glossaryEntryId }
+      matched.values.map { entry ->
+        entry.toDomain(sensesByEntry[entry.id].orEmpty().map { it.toDomain() })
+      }
+    }
+
+  private fun escapeLikePattern(raw: String): String =
+    raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
   override suspend fun replacePackageTransactionally(bundle: ContentPackageBundle) =
     withContext(dispatchers.io) {

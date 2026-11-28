@@ -88,6 +88,16 @@ class RoomLearningRepository(
   override suspend fun recordSrsReview(updatedCard: SrsCard, log: SrsReviewLog) =
     withContext(dispatchers.io) { learningDao.recordSrsReview(updatedCard.toEntity(), log.toEntity()) }
 
+  override suspend fun countReviewsBetween(startOfDayEpochMs: Long, endOfDayEpochMs: Long): Int =
+    withContext(dispatchers.io) {
+      learningDao.countReviewsBetween(startOfDayEpochMs, endOfDayEpochMs)
+    }
+
+  override suspend fun countNewCardsIntroducedBetween(startOfDayEpochMs: Long, endOfDayEpochMs: Long): Int =
+    withContext(dispatchers.io) {
+      learningDao.countNewCardsIntroducedBetween(startOfDayEpochMs, endOfDayEpochMs)
+    }
+
   override suspend fun deleteSrsCardById(cardId: String) =
     withContext(dispatchers.io) { learningDao.deleteSrsCardById(cardId) }
 

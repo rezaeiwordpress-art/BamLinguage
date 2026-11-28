@@ -1,5 +1,7 @@
 package com.example.domain.usecase
 
+import com.example.core.common.DefaultDispatcherProvider
+import com.example.core.common.DispatcherProvider
 import com.example.core.common.StableIdGenerator
 import com.example.domain.model.ContentPackageBundle
 import com.example.domain.model.LearningProgress
@@ -7,6 +9,7 @@ import com.example.domain.model.ReaderBookmark
 import com.example.domain.model.ReaderWordStatus
 import com.example.domain.model.Sentence
 import com.example.domain.model.SrsCard
+import com.example.domain.model.SrsCardState
 import com.example.domain.model.SrsCardType
 import com.example.domain.repository.ContentRepository
 import com.example.domain.repository.LearningRepository
@@ -16,6 +19,9 @@ import com.example.domain.vocabulary.MorphologyAnalyzer
 import com.example.domain.vocabulary.VocabularyResolutionEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 data class ReaderTokenHighlight(
   val startOffset: Int,
@@ -45,13 +51,41 @@ class ResolveWordInSentenceUseCase(
     bundle: ContentPackageBundle,
   ): ContextualResolutionResult? {
     val sentenceOccurrences = bundle.wordOccurrences.filter { it.sentenceId == sentence.id }
-    val globalGlossary = contentRepository.getAllGlossaryEntries()
+    val localResult =
+      engine.resolveInSentence(
+        sentence = sentence,
+        tappedOffset = tappedOffset,
+        packageGlossary = bundle.glossaryEntries,
+        sentenceOccurrences = sentenceOccurrences,
+      )
+    if (localResult != null && localResult.isFound) {
+      return localResult
+    }
+
+    val tappedToken =
+      localResult?.tappedToken
+        ?: engine.tokenAtOffset(sentence.englishText, tappedOffset)
+        ?: return localResult
+    val lookupTerms =
+      buildSet {
+        add(tappedToken.normalized)
+        add(tappedToken.surface.trim().lowercase())
+        MorphologyAnalyzer.resolveLemmas(tappedToken.normalized).forEach { cand ->
+          val norm = cand.lemma.trim().lowercase()
+          if (norm.isNotEmpty()) add(norm)
+        }
+      }.filter { it.isNotEmpty() }
+    if (lookupTerms.isEmpty()) return localResult
+
+    val fallbackGlobalGlossary = contentRepository.findGlossaryEntriesForTerms(lookupTerms)
+    if (fallbackGlobalGlossary.isEmpty()) return localResult
+
     return engine.resolveInSentence(
       sentence = sentence,
       tappedOffset = tappedOffset,
       packageGlossary = bundle.glossaryEntries,
       sentenceOccurrences = sentenceOccurrences,
-      fallbackGlobalGlossary = globalGlossary,
+      fallbackGlobalGlossary = fallbackGlobalGlossary,
     )
   }
 }
@@ -60,7 +94,24 @@ class ObserveReaderPackageUseCase(
   private val contentRepository: ContentRepository,
   private val learningRepository: LearningRepository,
   private val engine: VocabularyResolutionEngine = VocabularyResolutionEngine(),
+  private val dispatchers: DispatcherProvider = DefaultDispatcherProvider(),
 ) {
+  private data class SnapshotInputs(
+    val bundle: ContentPackageBundle?,
+    val allCards: List<SrsCard>,
+    val bookmarks: List<ReaderBookmark>,
+    val progress: LearningProgress?,
+    val dueCardIds: Set<String>,
+    val nowEpochMs: Long,
+  ) {
+    fun hasSameContentAndDueState(other: SnapshotInputs): Boolean =
+      bundle == other.bundle &&
+        allCards == other.allCards &&
+        bookmarks == other.bookmarks &&
+        progress == other.progress &&
+        dueCardIds == other.dueCardIds
+  }
+
   operator fun invoke(
     packageId: String,
     nowProvider: () -> Long = { System.currentTimeMillis() },
@@ -71,15 +122,29 @@ class ObserveReaderPackageUseCase(
       learningRepository.observeBookmarksForPackage(packageId),
       learningRepository.observeProgressForPackage(packageId),
     ) { bundle, allCards, bookmarks, progress ->
-      if (bundle == null) return@combine null
-      buildSnapshot(
+      val nowEpochMs = nowProvider()
+      SnapshotInputs(
         bundle = bundle,
         allCards = allCards,
         bookmarks = bookmarks,
         progress = progress,
-        nowEpochMs = nowProvider(),
+        dueCardIds = computeDueCardIds(allCards, nowEpochMs),
+        nowEpochMs = nowEpochMs,
       )
     }
+      .distinctUntilChanged { old, new -> old.hasSameContentAndDueState(new) }
+      .map { inputs ->
+        val bundle = inputs.bundle ?: return@map null
+        buildSnapshot(
+          bundle = bundle,
+          allCards = inputs.allCards,
+          bookmarks = inputs.bookmarks,
+          progress = inputs.progress,
+          nowEpochMs = inputs.nowEpochMs,
+        )
+      }
+      .distinctUntilChanged()
+      .flowOn(dispatchers.default)
   }
 
   operator fun invoke(
@@ -93,16 +158,34 @@ class ObserveReaderPackageUseCase(
       learningRepository.observeProgressForPackage(packageId),
       timeRefreshFlow,
     ) { bundle, allCards, bookmarks, progress, nowEpochMs ->
-      if (bundle == null) return@combine null
-      buildSnapshot(
+      SnapshotInputs(
         bundle = bundle,
         allCards = allCards,
         bookmarks = bookmarks,
         progress = progress,
+        dueCardIds = computeDueCardIds(allCards, nowEpochMs),
         nowEpochMs = nowEpochMs,
       )
     }
+      .distinctUntilChanged { old, new -> old.hasSameContentAndDueState(new) }
+      .map { inputs ->
+        val bundle = inputs.bundle ?: return@map null
+        buildSnapshot(
+          bundle = bundle,
+          allCards = inputs.allCards,
+          bookmarks = inputs.bookmarks,
+          progress = inputs.progress,
+          nowEpochMs = inputs.nowEpochMs,
+        )
+      }
+      .distinctUntilChanged()
+      .flowOn(dispatchers.default)
   }
+
+  private fun computeDueCardIds(allCards: List<SrsCard>, nowEpochMs: Long): Set<String> =
+    allCards
+      .filter { it.state != SrsCardState.NEW && it.dueAtEpochMs <= nowEpochMs }
+      .mapTo(HashSet()) { it.cardId }
 
   private fun buildSnapshot(
     bundle: ContentPackageBundle,

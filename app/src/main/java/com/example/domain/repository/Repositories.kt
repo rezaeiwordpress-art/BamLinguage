@@ -28,6 +28,8 @@ interface ContentRepository {
 
   suspend fun getAllGlossaryEntries(): List<GlossaryEntry>
 
+  suspend fun findGlossaryEntriesForTerms(terms: List<String>): List<GlossaryEntry>
+
   suspend fun replacePackageTransactionally(bundle: ContentPackageBundle)
 
   suspend fun deletePackage(packageId: String)
@@ -77,6 +79,10 @@ interface LearningRepository {
   suspend fun upsertSrsCard(card: SrsCard)
 
   suspend fun recordSrsReview(updatedCard: SrsCard, log: SrsReviewLog)
+
+  suspend fun countReviewsBetween(startOfDayEpochMs: Long, endOfDayEpochMs: Long): Int
+
+  suspend fun countNewCardsIntroducedBetween(startOfDayEpochMs: Long, endOfDayEpochMs: Long): Int
 
   suspend fun deleteSrsCardById(cardId: String)
 

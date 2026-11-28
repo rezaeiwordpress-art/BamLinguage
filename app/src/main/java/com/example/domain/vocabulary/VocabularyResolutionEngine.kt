@@ -53,7 +53,7 @@ data class ContextualResolutionResult(
  * 5. Irregular & morphological lemma resolution ([MorphologyAnalyzer])
  * 6. Sentence-context grammatical POS disambiguation
  */
-class VocabularyResolutionEngine {
+open class VocabularyResolutionEngine {
 
   private val determiners = setOf("a", "an", "the", "my", "your", "his", "her", "our", "their", "this", "that", "these", "those", "some", "any", "no", "every", "each")
   private val subjectPronouns = setOf("i", "you", "he", "she", "it", "we", "they")
@@ -71,6 +71,20 @@ class VocabularyResolutionEngine {
         endOffset = match.range.last + 1,
       )
     }.toList()
+  }
+
+  fun tokenAtOffset(
+    text: String,
+    tappedOffset: Int,
+  ): SentenceToken? {
+    val tokens = tokenizeSentence(text)
+    if (tokens.isEmpty()) return null
+    val tokenIndex =
+      tokens.indexOfFirst { tappedOffset in it.startOffset until it.endOffset }
+        .takeIf { it >= 0 }
+        ?: tokens.indexOfFirst { tappedOffset <= it.endOffset }.takeIf { it >= 0 }
+        ?: (tokens.size - 1)
+    return tokens[tokenIndex]
   }
 
   data class IndexedPhrasePattern(
@@ -138,7 +152,7 @@ class VocabularyResolutionEngine {
     }
   }
 
-  fun buildIndex(entries: List<GlossaryEntry>): GlossaryLookupIndex = GlossaryLookupIndex(entries)
+  open fun buildIndex(entries: List<GlossaryEntry>): GlossaryLookupIndex = GlossaryLookupIndex(entries)
 
   fun resolveInSentence(
     sentence: Sentence,

@@ -104,15 +104,16 @@ class ReaderViewModel(
         ReaderTransientState(res, ans, spkMap, msg, aiMsg)
       },
     ) { snapshot, prefs, tts, voices, transient ->
-      val resolvedSpeakerMap =
-        if (transient.speakerMap.isNotEmpty() || snapshot == null || voices.isEmpty()) {
-          transient.speakerMap
+      val autoAssignedVoices =
+        if (snapshot == null || voices.isEmpty()) {
+          emptyMap()
         } else {
           val offlineFirstVoices = voices.sortedBy { it.isNetworkRequired }
           snapshot.bundle.speakers.mapIndexed { idx, speaker ->
             speaker.id to offlineFirstVoices[idx % offlineFirstVoices.size].name
           }.toMap()
         }
+      val resolvedSpeakerMap = autoAssignedVoices + transient.speakerMap
 
       ReaderUiState(
         isLoading = false,

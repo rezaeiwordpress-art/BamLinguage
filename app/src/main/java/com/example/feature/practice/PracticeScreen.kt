@@ -532,6 +532,7 @@ private fun ReviewSessionView(
 
             Button(
               onClick = { onSubmitRating(quality) },
+              enabled = !session.isSubmitting,
               colors = buttonColors,
               contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
               modifier = Modifier.weight(1f).testTag("srs_rate_${quality.name.lowercase()}"),

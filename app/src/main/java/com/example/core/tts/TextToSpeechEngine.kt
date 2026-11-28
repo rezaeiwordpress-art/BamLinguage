@@ -79,6 +79,8 @@ interface TextToSpeechEngine {
 
   fun refreshVoices()
 
+  fun ensureInitialized() {}
+
   fun shutdown()
 }
 
@@ -105,8 +107,15 @@ class AndroidTextToSpeechEngine(context: Context) : TextToSpeechEngine {
   private var currentUtteranceId: String? = null
 
   init {
+    ensureInitialized()
+  }
+
+  override fun ensureInitialized() {
+    synchronized(stateLock) {
+      if (textToSpeech != null) return
+    }
     try {
-      textToSpeech =
+      val created =
         TextToSpeech(appContext) { initStatus ->
           if (initStatus == TextToSpeech.SUCCESS) {
             val tts = synchronized(stateLock) { textToSpeech }
@@ -159,6 +168,13 @@ class AndroidTextToSpeechEngine(context: Context) : TextToSpeechEngine {
               )
           }
         }
+      synchronized(stateLock) {
+        if (textToSpeech == null) {
+          textToSpeech = created
+        } else {
+          created.shutdown()
+        }
+      }
     } catch (t: Throwable) {
       _status.value =
         TtsStatus.Unavailable(

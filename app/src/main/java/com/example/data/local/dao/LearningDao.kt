@@ -67,6 +67,26 @@ interface LearningDao {
   @Query("SELECT * FROM srs_review_logs WHERE cardId = :cardId ORDER BY reviewedAtEpochMs DESC")
   suspend fun getReviewLogsForCard(cardId: String): List<SrsReviewLogEntity>
 
+  @Query(
+    """
+    SELECT COUNT(*) FROM srs_review_logs
+    WHERE reviewedAtEpochMs BETWEEN :startOfDayEpochMs AND :endOfDayEpochMs
+    """
+  )
+  suspend fun countReviewsBetween(startOfDayEpochMs: Long, endOfDayEpochMs: Long): Int
+
+  @Query(
+    """
+    SELECT COUNT(*) FROM (
+      SELECT cardId, MIN(reviewedAtEpochMs) AS firstReviewAt
+      FROM srs_review_logs
+      GROUP BY cardId
+    )
+    WHERE firstReviewAt BETWEEN :startOfDayEpochMs AND :endOfDayEpochMs
+    """
+  )
+  suspend fun countNewCardsIntroducedBetween(startOfDayEpochMs: Long, endOfDayEpochMs: Long): Int
+
   @Query("SELECT * FROM user_vocabulary ORDER BY savedAtEpochMs DESC")
   fun observeUserVocabulary(): Flow<List<UserVocabularyEntity>>
 

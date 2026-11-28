@@ -22,6 +22,7 @@ import com.example.domain.model.Sentence
 import com.example.domain.model.Speaker
 import com.example.domain.model.WordOccurrence
 import com.example.domain.repository.ContentRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 
@@ -178,6 +179,8 @@ class JsonContentPackageImporter(
         glossaryCount = bundle.glossaryEntries.size,
         questionCount = bundle.questions.size,
       )
+    } catch (ce: CancellationException) {
+      throw ce
     } catch (t: Throwable) {
       PackageImportResult.Failure(
         listOf(
@@ -215,6 +218,8 @@ class JsonContentPackageImporter(
   private fun decodeDto(rawJson: String): ContentPackageJsonDto? =
     try {
       json.decodeFromString(ContentPackageJsonDto.serializer(), rawJson)
+    } catch (ce: CancellationException) {
+      throw ce
     } catch (_: Throwable) {
       null
     }
@@ -224,6 +229,8 @@ class JsonContentPackageImporter(
       try {
         json.decodeFromString(ContentPackageJsonDto.serializer(), rawJson)
         ""
+      } catch (ce: CancellationException) {
+        throw ce
       } catch (ex: Throwable) {
         ex.message.orEmpty()
       }

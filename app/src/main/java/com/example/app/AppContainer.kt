@@ -145,6 +145,7 @@ class DefaultAppContainer(context: Context) : AppContainer {
       contentRepository = contentRepository,
       learningRepository = learningRepository,
       engine = vocabularyResolutionEngine,
+      dispatchers = dispatchers,
     )
   }
 

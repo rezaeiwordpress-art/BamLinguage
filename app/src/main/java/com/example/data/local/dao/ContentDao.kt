@@ -80,6 +80,26 @@ interface ContentDao {
   @Query("SELECT * FROM glossary_entries ORDER BY normalizedTerm ASC")
   suspend fun getAllGlossaryEntries(): List<GlossaryEntryEntity>
 
+  @Query(
+    """
+    SELECT * FROM glossary_entries
+    WHERE LOWER(normalizedTerm) IN (:terms)
+       OR LOWER(term) IN (:terms)
+       OR LOWER(lemma) IN (:terms)
+    ORDER BY normalizedTerm ASC
+    """
+  )
+  suspend fun findGlossaryEntriesByTerms(terms: List<String>): List<GlossaryEntryEntity>
+
+  @Query(
+    """
+    SELECT * FROM glossary_entries
+    WHERE LOWER(forms) LIKE '%' || :quotedTerm || '%' ESCAPE '\'
+    ORDER BY normalizedTerm ASC
+    """
+  )
+  suspend fun findGlossaryEntriesByFormToken(quotedTerm: String): List<GlossaryEntryEntity>
+
   @Query("SELECT * FROM glossary_senses ORDER BY orderIndex ASC")
   suspend fun getAllGlossarySenses(): List<GlossarySenseEntity>
 

@@ -21,14 +21,18 @@ import com.example.domain.repository.PreferencesRepository
 import com.example.domain.srs.SrsScheduler
 import com.example.domain.usecase.DeleteSrsCardUseCase
 import com.example.domain.usecase.ReviewSrsCardUseCase
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class PracticeDeckFilter(val persianLabel: String) {
   ALL("همه"),
@@ -44,6 +48,7 @@ data class ReviewSessionState(
   val reviewedCount: Int = 0,
   val ratingCounts: Map<ReviewQuality, Int> = emptyMap(),
   val isCompleted: Boolean = false,
+  val isSubmitting: Boolean = false,
 ) {
   val currentCard: SrsCard?
     get() = queue.getOrNull(currentIndex)
@@ -77,7 +82,7 @@ data class PracticeUiState(
 
 class PracticeViewModel(
   private val ttsEngine: TextToSpeechEngine,
-  learningRepository: LearningRepository,
+  private val learningRepository: LearningRepository,
   private val preferencesRepository: PreferencesRepository,
   private val srsScheduler: SrsScheduler,
   private val reviewSrsCardUseCase: ReviewSrsCardUseCase,
@@ -90,6 +95,9 @@ class PracticeViewModel(
   private val ttsInput =
     MutableStateFlow("She was running late and ran out of time at the station.")
   private val feedbackMessage = MutableStateFlow<String?>(null)
+  private val sessionMutex = Mutex()
+  private val isStartingSession = AtomicBoolean(false)
+  private val isSubmittingReview = AtomicBoolean(false)
 
   private val allCardsFlow = learningRepository.observeAllSrsCards()
 
@@ -165,62 +173,115 @@ class PracticeViewModel(
   }
 
   fun startReviewSession(includeNewCards: Boolean = true) {
-    val state = uiState.value
-    val dailyLimit = state.preferences.dailyGoalCards
-    val newCardLimit = minOf(state.preferences.newCardsPerDay, maxOf(0, dailyLimit - state.dueQueue.size))
-    val combined =
-      buildList {
-        addAll(state.dueQueue.take(dailyLimit))
-        if (includeNewCards && newCardLimit > 0) {
-          addAll(state.newQueue.take(newCardLimit))
+    if (!isStartingSession.compareAndSet(false, true)) return
+    viewModelScope.launch {
+      try {
+        sessionMutex.withLock {
+          val prefs = preferencesRepository.userPreferences.first()
+          val now = timeRefreshSource.currentTimeMillis()
+          val startOfDay = SrsScheduler.startOfLocalDayEpochMs(now)
+          val endOfDay = SrsScheduler.endOfLocalDayEpochMs(now)
+
+          val todayTotalReviews = learningRepository.countReviewsBetween(startOfDay, endOfDay)
+          val todayNewIntroduced =
+            learningRepository.countNewCardsIntroducedBetween(startOfDay, endOfDay)
+
+          val allCards = learningRepository.observeAllSrsCards().first()
+          val dueQueue =
+            allCards.filter { SrsScheduler.displayStatusFor(it, now) == ReaderWordStatus.DUE }
+          val newQueue =
+            allCards.filter { SrsScheduler.displayStatusFor(it, now) == ReaderWordStatus.NEW }
+
+          val remainingDailyGoal = maxOf(0, prefs.dailyGoalCards - todayTotalReviews)
+          val remainingNewQuota = maxOf(0, prefs.newCardsPerDay - todayNewIntroduced)
+          val dueSelected = dueQueue.take(remainingDailyGoal)
+          val remainingAfterDue = maxOf(0, remainingDailyGoal - dueSelected.size)
+          val newCardLimit = minOf(remainingNewQuota, remainingAfterDue)
+          val newSelected =
+            if (includeNewCards && newCardLimit > 0) newQueue.take(newCardLimit) else emptyList()
+
+          val combined = (dueSelected + newSelected).distinctBy { it.cardId }
+
+          if (combined.isEmpty()) {
+            val hasEligibleCards =
+              dueQueue.isNotEmpty() || (includeNewCards && newQueue.isNotEmpty())
+            feedbackMessage.value =
+              when {
+                hasEligibleCards && remainingDailyGoal <= 0 ->
+                  "سهمیه مرور روزانه امروز (${prefs.dailyGoalCards} کارت) تکمیل شده است. فردا دوباره ادامه دهید."
+                includeNewCards && dueQueue.isEmpty() && newQueue.isNotEmpty() && remainingNewQuota <= 0 ->
+                  "سهمیه کارت‌های جدید امروز (${prefs.newCardsPerDay} کارت) به پایان رسیده است. کارت‌های جدید فردا آزاد می‌شوند."
+                else ->
+                  "کارت جدید یا سررسیدی برای مرور وجود ندارد. از خواننده واژه‌ها را اضافه کنید."
+              }
+            return@withLock
+          }
+
+          activeSession.value =
+            ReviewSessionState(
+              queue = combined,
+              currentIndex = 0,
+              isAnswerRevealed = false,
+              reviewedCount = 0,
+              ratingCounts = emptyMap(),
+              isCompleted = false,
+              isSubmitting = false,
+            )
         }
-      }.distinctBy { it.cardId }
-
-    if (combined.isEmpty()) {
-      feedbackMessage.value = "کارت جدید یا سررسیدی برای مرور وجود ندارد. از خواننده واژه‌ها را اضافه کنید."
-      return
+      } finally {
+        isStartingSession.set(false)
+      }
     }
-
-    activeSession.value =
-      ReviewSessionState(
-        queue = combined,
-        currentIndex = 0,
-        isAnswerRevealed = false,
-        reviewedCount = 0,
-        ratingCounts = emptyMap(),
-        isCompleted = false,
-      )
   }
 
   fun revealAnswer() {
     val session = activeSession.value ?: return
+    if (session.isSubmitting) return
     activeSession.value = session.copy(isAnswerRevealed = true)
   }
 
   fun submitReview(quality: ReviewQuality) {
-    val session = activeSession.value ?: return
-    val card = session.currentCard ?: return
-
+    if (!isSubmittingReview.compareAndSet(false, true)) return
     viewModelScope.launch {
-      reviewSrsCardUseCase(
-        card = card,
-        quality = quality,
-        nowEpochMs = timeRefreshSource.currentTimeMillis(),
-      )
+      try {
+        sessionMutex.withLock {
+          val session = activeSession.value ?: return@withLock
+          if (session.isCompleted) return@withLock
+          val card = session.currentCard ?: return@withLock
 
-      val updatedRatings =
-        session.ratingCounts + (quality to ((session.ratingCounts[quality] ?: 0) + 1))
-      val nextIndex = session.currentIndex + 1
-      val isDone = nextIndex >= session.queue.size
+          activeSession.value = session.copy(isSubmitting = true)
 
-      activeSession.value =
-        session.copy(
-          currentIndex = nextIndex,
-          isAnswerRevealed = false,
-          reviewedCount = session.reviewedCount + 1,
-          ratingCounts = updatedRatings,
-          isCompleted = isDone,
-        )
+          reviewSrsCardUseCase(
+            card = card,
+            quality = quality,
+            nowEpochMs = timeRefreshSource.currentTimeMillis(),
+          )
+
+          val latestSession = activeSession.value ?: return@withLock
+          val updatedRatings =
+            latestSession.ratingCounts +
+              (quality to ((latestSession.ratingCounts[quality] ?: 0) + 1))
+          val nextIndex = latestSession.currentIndex + 1
+          val isDone = nextIndex >= latestSession.queue.size
+
+          activeSession.value =
+            latestSession.copy(
+              currentIndex = nextIndex,
+              isAnswerRevealed = false,
+              reviewedCount = latestSession.reviewedCount + 1,
+              ratingCounts = updatedRatings,
+              isCompleted = isDone,
+              isSubmitting = false,
+            )
+        }
+      } finally {
+        activeSession.value?.let { current ->
+          if (current.isSubmitting) {
+            activeSession.value = current.copy(isSubmitting = false)
+          }
+        }
+        isSubmittingReview.set(false)
+      }
     }
   }
 

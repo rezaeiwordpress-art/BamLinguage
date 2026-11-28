@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -81,9 +82,17 @@ class MainActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
     val container = (application as BamLinguageApplication).container
+    container.ttsEngine.ensureInitialized()
     setContent {
       BamLinguageApp(container = container)
     }
+  }
+
+  override fun onDestroy() {
+    if (isFinishing && !isChangingConfigurations) {
+      (application as? BamLinguageApplication)?.container?.ttsEngine?.shutdown()
+    }
+    super.onDestroy()
   }
 }
 
@@ -118,7 +127,15 @@ fun BamLinguageApp(container: AppContainer) {
         addAction(Intent.ACTION_TIMEZONE_CHANGED)
         addAction(Intent.ACTION_DATE_CHANGED)
       }
-    ContextCompat.registerReceiver(appContext, timeReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+    val receiverFlags =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.RECEIVER_NOT_EXPORTED
+      } else {
+        ContextCompat.RECEIVER_EXPORTED
+      }
+    runCatching {
+      ContextCompat.registerReceiver(appContext, timeReceiver, filter, receiverFlags)
+    }
     onDispose {
       runCatching { appContext.unregisterReceiver(timeReceiver) }
     }

@@ -96,7 +96,7 @@ class AiService(
     if (prompt.isBlank()) {
       return AiResult.Unavailable("متن ورودی برای توضیح خالی است.")
     }
-    return runCatching {
+    return try {
       when (val availability = checkAvailability(configuration)) {
         is AiAvailability.Ready -> provider.requestExplanation(prompt, configuration)
         AiAvailability.DisabledByUser ->
@@ -106,7 +106,9 @@ class AiService(
         is AiAvailability.OfflineUnavailable ->
           AiResult.Unavailable(availability.reasonFa)
       }
-    }.getOrElse {
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+      throw ce
+    } catch (_: Throwable) {
       AiResult.Unavailable("خطا در سرویس اختیاری هوش مصنوعی؛ تجربه یادگیری آفلاین بدون وقفه ادامه دارد.")
     }
   }
